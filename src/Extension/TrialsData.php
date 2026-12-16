@@ -16,6 +16,22 @@ use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
 
+
+/*
+    Note the Trials Data system is due to change. I want it to be a Joomla component and be managed
+    that way instead of by the CSV file.
+    The database table is ready for that use but there's no interface for it yet so we still need to
+    update the data via CSV upload.
+    BUT - CSV uploading from the trials spreadsheet is problematic as it doesn't retain an immutable
+    ID. I could just overwrite the table each time BUT - I don't know how long it will be before I
+    have the interface ready, and I want to be abel to start using the table for other things as soon
+    as necesary. This means I need to retain the ID's - I can't have them updating or ID's may not
+    correspond to the correct trial.
+    For now, I think I need to use the ALIAS as the identifier...
+
+*/
+
+
 /**
  * Save data to Trials database when the CSV is uploaded.
  */
@@ -60,7 +76,7 @@ class TrialsData extends CMSPlugin implements SubscriberInterface
         // $password = '[D]';
         //
         // if you prefer to store these elsewhere, then the database_credentials.php can instead
-        // require another file or indeed any other mechansim of retrieving the credentials, just so
+        // require another file or indeed any other mechanism of retrieving the credentials, just so
         // long as those four variables are assigned.
         require_once(realpath(dirname(dirname(__DIR__))) . '/database_credentials.php');
 
@@ -102,23 +118,27 @@ class TrialsData extends CMSPlugin implements SubscriberInterface
             return false;
         }
 
-        #$sql = 'SELECT id FROM trials_data';
-        $sql = 'SELECT id FROM jancore_trials';
+        $table = 'jancore_trials';
 
+        $sql = 'SELECT id, alias FROM jancore_trials';
         $stmt = $this->t_db->prepare($sql);
         $stmt->execute();
 
-        $ids  = [];
+        $alias_id_map  = [];
         $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
         foreach($rows as $row) {
-            $ids[] = $row['id'];
+            if (!empty($row['alias'])) {
+                $alias_id_map[$row['alias']] = $row['id'];
+            }
         }
+        #echo '<pre>'; var_dump($alias_id_map); echo '</pre>'; exit;
 
-        // Remove first row as it's heading names:
+        #// Remove first row as it's heading names:
         #array_shift( $csv );
+        #$sql = ['TRUNCATE `' . $table .'`;'];
         $sql = [];
         foreach ($csv as  $row) {
-
+            #echo '<pre>'; var_dump($row); echo '</pre>'; #exit;
             $rec_end   = $this->clean_year($row['Rec. end']);
             $grant_end = $this->clean_year($row['Grant end']);
             $any_end   = 'Null';
@@ -132,9 +152,18 @@ class TrialsData extends CMSPlugin implements SubscriberInterface
                 }
             }
 
+            $title = $this->clean($row['Title']);
+            #echo 'W<pre>'; var_dump($row['Web alias']); echo '</pre>';
+            $alias_qt = !empty(trim($row['Web alias'], "'")) ? stripslashes($this->clean($row['Web alias'])) : stripslashes($this->html_id($title));
+            #echo 'aq<pre>'; var_dump($alias_qt); echo '</pre>'; #exit;
+            $alias = trim($alias_qt, "'");
+
+            $web_landing_include = $this->clean_yn($row['Landing include'], 'Y');
+            $web_home = ($web_landing_include == "'Y'" && !empty($alias)) ? $alias_qt : "''";
+
             $data = [
-                'id'                  => $this->clean($row['ID']),
-                'title'               => $this->clean($row['Title']),
+                'title'               => $title,
+                'alias'               => $alias_qt,
                 'long_title'          => $this->clean($row['Long Title']),
                 'descriptor'          => $this->clean($row['Descriptor']),
                 'status'              => $this->html_id(preg_replace('/\d/', '', $row['Status'])),
@@ -168,8 +197,7 @@ class TrialsData extends CMSPlugin implements SubscriberInterface
                 'other_files'         => $this->clean($row['Other files']),
                 'web_include'         => $this->clean_yn($row['Web include'], 'Y'),
                 'web_landing_include' => $this->clean_yn($row['Landing include'], 'Y'),
-                'web_home'            => $this->clean($row['Web alias']),
-                'alias'               => isset($row['Web alias']) ? $this->clean($row['Web alias']) : $this->html_id($row['Title']),
+                'web_home'            => $web_home,
                 'eudract'             => $this->clean($row['EudraCT No.']),
                 'rec_ref'             => $this->clean($row['REC Reference']),
                 'isrctn'              => $this->clean($row['ISRCTN']),
@@ -180,29 +208,33 @@ class TrialsData extends CMSPlugin implements SubscriberInterface
                 'logo_alt'            => $this->clean($row['Logo alt text'])
             ];
 
-            if (in_array($row['ID'], $ids)) {
+            #echo '<pre>'; var_dump($data); echo '</pre>'; #exit;
+            #echo '<pre>'; var_dump(array_key_exists($alias, $alias_id_map)); echo '</pre>'; #exit;
+            if (array_key_exists($alias, $alias_id_map)) {
                 // Update
-                $id = $row['ID'];
-                unset($data['id']);
+                $id = $alias_id_map[$alias];
+                #unset($data['id']);
 
                 array_walk($data, function(&$value, $key){
                     $value = '`' . $key . "`=" . $value;
                 });
-                #$sql[] = 'UPDATE `trials_data` SET ' . implode(',', $data) . ' WHERE id = ' . $id . ";";
                 $sql[] = 'UPDATE `jancore_trials` SET ' . implode(',', $data) . ' WHERE id = ' . $id . ";";
             } else {
                 //Insert
                 #$sql[] = 'INSERT INTO `trials_data` (`' . implode('`,`', array_keys($data)). '`) VALUES (' . implode(",", $data) . ');';
                 $sql[] = 'INSERT INTO `jancore_trials` (`' . implode('`,`', array_keys($data)). '`) VALUES (' . implode(",", $data) . ');';
             }
+
+            #$sql[] = 'INSERT INTO `' . $table .'` (`' . implode('`,`', array_keys($data)). '`) VALUES (' . implode(",", $data) . ');';
         }
+
         $sql = implode("\n", $sql);
 
         // Take Nulls out of quotes:
         $sql  = str_replace("'Null'", "Null", $sql);
-        #$this->t_db->query($sql);
 
-        #echo '<pre>'; var_dump($sql); echo '</pre>'; exit;
+        #echo '<pre>'; var_dump($sql); echo '</pre>';
+        #exit;
 
         try {
             $this->t_db->query($sql);
@@ -211,7 +243,7 @@ class TrialsData extends CMSPlugin implements SubscriberInterface
             echo $e->getMessage();
             exit;
         }
-
+        #echo '<pre>'; var_dump() $this->t_db); echo '</pre>'; exit;
         return 'STOP';
     }
 
